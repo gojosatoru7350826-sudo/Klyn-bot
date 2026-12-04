@@ -301,3 +301,217 @@ client.on('interactionCreate', async (interaction) => {
     try {
       const panelChannel = interaction.guild.channels.cache.get(guildConfig.panelChannelId);
       if (panelChannel && guildConfig.panelMessageId) {
+              try {
+        const panelChannel = interaction.guild.channels.cache.get(guildConfig.panelChannelId);
+        if (panelChannel && guildConfig.panelMessageId) {
+          const panelMsg = await panelChannel.messages.fetch(guildConfig.panelMessageId);
+          await panelMsg.edit(buildTicketPanel(interaction.guild, guildConfig));
+        }
+      } catch (err) {
+        console.error('Could not edit panel message:', err);
+      }
+
+      return interaction.reply({
+        content:
+          status === 'closed'
+            ? `🔒 Tickets set to **Closed** (reopening <t:${guildConfig.closedUntil}:R>).`
+            : '🟢 Tickets are now **Open**!',
+        ephemeral: true,
+      });
+    }
+
+    // 3. Button Clicks
+    if (interaction.isButton()) {
+      const guildConfig = config[interaction.guild.id];
+
+      // --- CREATE TICKET ---
+      if (TICKET_TYPES[interaction.customId]) {
+        if (!guildConfig) {
+          return interaction.reply({
+            content: '⚠️ Ticket system is not set up in this server yet. Ask an admin to run `/ticket-panel`.',
+            ephemeral: true,
+          });
+        }
+
+        if (guildConfig.closedUntil && Math.floor(Date.now() / 1000) < guildConfig.closedUntil) {
+          return interaction.reply({
+            content: `⏳ Tickets are currently closed! Please try again <t:${guildConfig.closedUntil}:R>.`,
+            ephemeral: true,
+          });
+        }
+
+        const existingChannel = interaction.guild.channels.cache.find(
+          (ch) => ch.topic === `ticket-${interaction.user.id}`
+        );
+        if (existingChannel) {
+          return interaction.reply({
+            content: `❌ You already have an open ticket: ${existingChannel}`,
+            ephemeral: true,
+          });
+        }
+
+        await interaction.deferReply({ ephemeral: true });
+
+        const ticketInfo = TICKET_TYPES[interaction.customId];
+        const customLabel =
+          (guildConfig.buttonLabels && guildConfig.buttonLabels[ticketInfo.key]) ||
+          ticketInfo.defaultLabel;
+        const cleanName = interaction.user.username.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+        const ticketChannel = await interaction.guild.channels.create({
+          name: `${ticketInfo.prefix}-${cleanName || 'user'}`,
+          type: ChannelType.GuildText,
+          parent: guildConfig.categoryId,
+          topic: `ticket-${interaction.user.id}`,
+          permissionOverwrites: [
+            {
+              id: interaction.guild.id,
+              deny: [PermissionFlagsBits.ViewChannel],
+            },
+            {
+              id: interaction.user.id,
+              allow: [
+                PermissionFlagsBits.ViewChannel,
+                PermissionFlagsBits.SendMessages,
+                PermissionFlagsBits.ReadMessageHistory,
+                PermissionFlagsBits.AttachFiles,
+              ],
+            },
+            {
+              id: guildConfig.staffRoleId,
+              allow: [
+                PermissionFlagsBits.ViewChannel,
+                PermissionFlagsBits.SendMessages,
+                PermissionFlagsBits.ReadMessageHistory,
+                PermissionFlagsBits.ManageMessages,
+              ],
+            },
+            {
+              id: client.user.id,
+              allow: [
+                PermissionFlagsBits.ViewChannel,
+                PermissionFlagsBits.SendMessages,
+                PermissionFlagsBits.ManageChannels,
+              ],
+            },
+          ],
+        });
+
+        const welcomeEmbed = new EmbedBuilder()
+          .setTitle(`🎫 ${customLabel}`)
+          .setDescription(
+            `Hello ${interaction.user}, welcome to **${interaction.guild.name}** support!\n\n${ticketInfo.prompt}\n\nA member of <@&${guildConfig.staffRoleId}> will assist you shortly.`
+          )
+          .setColor(ticketInfo.color)
+          .setFooter({ text: `${interaction.guild.name} • Klyn Tickets` })
+          .setTimestamp();
+
+        const ticketControls = new ActionRowBuilder().addComponents(
+          new ButtonBuilder()
+            .setCustomId('claim_ticket')
+            .setLabel('Claim Ticket')
+            .setEmoji('🙋‍♂️')
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId('close_ticket')
+            .setLabel('Close Ticket')
+            .setEmoji('🔒')
+            .setStyle(ButtonStyle.Danger)
+        );
+
+        await ticketChannel.send({
+          content: `${interaction.user} | <@&${guildConfig.staffRoleId}>`,
+          embeds: [welcomeEmbed],
+          components: [ticketControls],
+        });
+
+        return interaction.editReply({
+          content: `✅ Your **${customLabel}** ticket has been created: ${ticketChannel}`,
+        });
+      }
+
+      // --- CLAIM TICKET ---
+      if (interaction.customId === 'claim_ticket') {
+        if (
+          guildConfig &&
+          !interaction.member.roles.cache.has(guildConfig.staffRoleId) &&
+          !interaction.member.permissions.has(PermissionFlagsBits.Administrator)
+        ) {
+          return interaction.reply({
+            content: '❌ Only staff members can claim tickets.',
+            ephemeral: true,
+          });
+        }
+
+        const claimEmbed = new EmbedBuilder()
+          .setDescription(`✅ This ticket has been claimed by ${interaction.user}.`)
+          .setColor('#FEE75C');
+
+        const disabledRow = new ActionRowBuilder().addComponents(
+          new ButtonBuilder()
+            .setCustomId('claim_ticket')
+            .setLabel(`Claimed by ${interaction.user.username}`)
+            .setEmoji('✅')
+            .setStyle(ButtonStyle.Success)
+            .setDisabled(true),
+          new ButtonBuilder()
+            .setCustomId('close_ticket')
+            .setLabel('Close Ticket')
+            .setEmoji('🔒')
+            .setStyle(ButtonStyle.Danger)
+        );
+
+        await interaction.update({ components: [disabledRow] });
+        return interaction.channel.send({ embeds: [claimEmbed] });
+      }
+
+      // --- CLOSE TICKET & TRANSCRIPT ---
+      if (interaction.customId === 'close_ticket') {
+        await interaction.reply('🔒 Saving transcript and closing ticket in 5 seconds...');
+
+        try {
+          const messages = await interaction.channel.messages.fetch({ limit: 100 });
+          const sorted = Array.from(messages.values()).reverse();
+          const transcriptLines = sorted.map(
+            (m) =>
+              `[${new Date(m.createdTimestamp).toLocaleString()}] ${m.author.tag}: ${
+                m.content || '[Embed/Attachment]'
+              }`
+          );
+
+          const transcriptText =
+            `Server: ${interaction.guild.name}\nTranscript for #${interaction.channel.name}\nClosed by: ${interaction.user.tag}\n----------------------------------------\n\n` +
+            transcriptLines.join('\n');
+
+          const attachment = new AttachmentBuilder(Buffer.from(transcriptText, 'utf-8'), {
+            name: `${interaction.channel.name}-transcript.txt`,
+          });
+
+          if (guildConfig && guildConfig.logChannelId) {
+            const logChannel = interaction.guild.channels.cache.get(guildConfig.logChannelId);
+            if (logChannel) {
+              const logEmbed = new EmbedBuilder()
+                .setTitle('📄 Ticket Closed')
+                .addFields(
+                  { name: 'Ticket', value: interaction.channel.name, inline: true },
+                  { name: 'Closed By', value: `${interaction.user.tag}`, inline: true }
+                )
+                .setColor('#ED4245')
+                .setTimestamp();
+
+              await logChannel.send({ embeds: [logEmbed], files: [attachment] });
+            }
+          }
+        } catch (err) {
+          console.error('Transcript error:', err);
+        }
+
+        setTimeout(() => {
+          interaction.channel.delete().catch(() => {});
+        }, 5000);
+      }
+    }
+  });
+
+  client.login(process.env.TOKEN);
+
