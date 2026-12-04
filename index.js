@@ -19,7 +19,8 @@ const { TICKET_TYPES, buildTicketPanel, commands } = require('./config');
 const app = express();
 const PORT = process.env.PORT || 3000;
 app.get('/', (req, res) => res.send('Klyn Multi-Server Ticket Bot is online!'));
-app.listen(PORT, () => console.log(`Keep-alive server running on port ${PORT}`));
+app.listen(PORT, '0.0.0.0', () => console.log(`Keep-alive server running on port ${PORT}`));
+
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
@@ -140,4 +141,5 @@ client.on('interactionCreate', async (interaction) => {
   }
 });
 
-client.login(process.env.TOKEN);
+client.login(process.env.TOKEN).catch((err) => console.error('Discord login error:', err));
+
